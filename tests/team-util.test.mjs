@@ -1,0 +1,41 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  isModelCreationTool, normalizeHidden, subtreeIds, validateAgentName, visibleMemberIds,
+} from '../src/team-util.js'
+
+test('model creation tools are recognized without catching control or task tools', () => {
+  for (const name of ['subagent', 'subagent_fork', 'subagent_acp', 'workflow', 'ralph']) {
+    assert.equal(isModelCreationTool(name), true, name)
+  }
+  for (const name of ['send_message', 'list_agents', 'wait_agent', 'interrupt_agent', 'team_task_create', 'list_subagent_models']) {
+    assert.equal(isModelCreationTool(name), false, name)
+  }
+})
+
+test('agent names accept optional lower-case names and reject lead or invalid syntax', () => {
+  assert.equal(validateAgentName(''), null)
+  assert.equal(validateAgentName('reviewer-1'), null)
+  assert.match(validateAgentName('lead'), /lead/u)
+  assert.match(validateAgentName('Reviewer'), /小写/u)
+  assert.match(validateAgentName('reviewer_1'), /小写/u)
+})
+
+test('hidden members remove their whole subtree from the visible team', () => {
+  const members = [
+    { id: 'a', parentId: 'root' },
+    { id: 'a1', parentId: 'a' },
+    { id: 'a2', parentId: 'a1' },
+    { id: 'b', parentId: 'root' },
+    { id: 'b1', parentId: 'b' },
+  ]
+  assert.deepEqual([...visibleMemberIds(members, [], 'root')].sort(), ['a', 'a1', 'a2', 'b', 'b1'])
+  assert.deepEqual([...visibleMemberIds(members, ['a1'], 'root')].sort(), ['a', 'b', 'b1'])
+  assert.deepEqual([...visibleMemberIds(members, ['a'], 'root')].sort(), ['b', 'b1'])
+  assert.deepEqual([...subtreeIds(members, 'a')].sort(), ['a', 'a1', 'a2'])
+})
+
+test('hidden ids are deduplicated and limited to non-empty strings', () => {
+  assert.deepEqual(normalizeHidden(['a', 'a', '', null, 3, 'b']), ['a', 'b'])
+  assert.deepEqual(normalizeHidden('a'), [])
+})

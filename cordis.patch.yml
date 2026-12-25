@@ -1,0 +1,7 @@
+# Bundle patch for dsh-subagent-studio.
+# 中文：dsh-subagent-studio 的组合包 patch；只要 profile 把本包列入 bundles，
+# 就会插入宿主插件（id: subagent-studio）。用户团队数据保存在
+# <DSH_HOME>/subagent-studio/teams.json。
+- insert:
+    - id: subagent-studio
+      name: dsh-subagent-studio
