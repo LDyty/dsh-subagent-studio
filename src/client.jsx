@@ -406,6 +406,17 @@ function TeamSection({ sessionId, dismissOverlay, openSession }) {
               ? <p className="st-banner st-banner-muted">团队根还没有记录预设。添加成员时可以为成员单独选择预设。</p>
               : null}
 
+            <details className="st-help">
+              <summary>使用流程与原因</summary>
+              <ol className="st-help-steps">
+                <li>选父成员和成员预设，填「成员名称」；初始任务留空。</li>
+                <li>点「添加待启动成员」，这时只保存配置，还没有创建子代理会话。</li>
+                <li>需要时点该成员的「启动」，填写任务（可改选预设），确认后成为真实子代理。</li>
+                <li>不需要的待启动成员点「移除」；真实成员用「打开」「＋子成员」「移出」。</li>
+              </ol>
+              <p className="st-hint">官方子代理创建时必须带第一条任务；待启动成员只保存配置、不占同时在线名额，所以可以先把团队名单排好，之后再逐个派任务。</p>
+            </details>
+
             <form className="st-form" ref={formRef} onSubmit={event => { void addMember(event) }}>
               <div className="st-field-row">
                 <label className="st-field">

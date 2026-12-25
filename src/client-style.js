@@ -90,6 +90,13 @@ export const STYLE = `
 }
 .st-badge-running { color: var(--dsw-alias-state-business-primary); background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent); }
 .st-empty { padding: 14px 6px; text-align: center; font-size: 11px; line-height: 18px; color: var(--dsw-alias-label-tertiary); }
+.st-help { font-size: 11px; line-height: 17px; color: var(--dsw-alias-label-secondary); }
+.st-help summary { cursor: pointer; font-size: 11px; line-height: 17px; color: var(--dsw-alias-label-secondary); }
+.st-help-steps {
+  display: flex; flex-direction: column; gap: 3px;
+  margin: 6px 0 0; padding-left: 18px;
+}
+.st-help .st-hint { margin-top: 5px; }
 .st-archived { display: flex; flex-direction: column; gap: 6px; }
 .st-archived summary { cursor: pointer; font-size: 11px; line-height: 17px; color: var(--dsw-alias-label-secondary); }
 .st-archived-list { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
