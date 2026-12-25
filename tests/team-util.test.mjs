@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  isModelCreationTool, normalizeHidden, subtreeIds, validateAgentName, visibleMemberIds,
+  isModelCreationTool, normalizeHidden, normalizePending, subtreeIds, validateAgentName, visibleMemberIds,
 } from '../src/team-util.js'
 
 test('model creation tools are recognized without catching control or task tools', () => {
@@ -38,4 +38,18 @@ test('hidden members remove their whole subtree from the visible team', () => {
 test('hidden ids are deduplicated and limited to non-empty strings', () => {
   assert.deepEqual(normalizeHidden(['a', 'a', '', null, 3, 'b']), ['a', 'b'])
   assert.deepEqual(normalizeHidden('a'), [])
+})
+
+test('pending members normalize labels, names and skip malformed entries', () => {
+  assert.deepEqual(normalizePending([
+    { id: 'p1', parentId: 'root', presetId: ' reviewer ', label: ' 需求 ', name: ' worker ', createdAt: 10 },
+    { id: 'p1', parentId: 'root', label: '重复' },
+    { id: 'p2', label: '缺少父级' },
+    { id: '', parentId: 'root' },
+    { id: 'p3', parentId: 'root', label: '   ', name: 4 },
+  ]), [
+    { id: 'p1', parentId: 'root', presetId: 'reviewer', label: '需求', name: 'worker', createdAt: 10 },
+    { id: 'p3', parentId: 'root', presetId: '', label: '新成员', name: '', createdAt: 0 },
+  ])
+  assert.deepEqual(normalizePending('not-array'), [])
 })

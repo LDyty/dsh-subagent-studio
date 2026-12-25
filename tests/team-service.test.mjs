@@ -136,13 +136,112 @@ test('add calls the host user activation entry with caller delivery and the sele
   }
 })
 
-test('add rejects empty tasks, invalid names and broken presets', async () => {
-  const { team, cleanup } = await setup()
+test('add with an empty task creates a pending member without starting a child', async () => {
+  const { team, calls, cleanup } = await setup()
   try {
+    const result = await team.add({
+      sessionId: 'root',
+      parentId: 'child-a',
+      presetId: 'reviewer',
+      label: '稍后评审',
+      name: 'later',
+      prompt: '   ',
+    }, new AbortController().signal)
+    assert.equal(calls.length, 0)
+    assert.equal(result.pending.parentId, 'child-a')
+    assert.equal(result.pending.presetId, 'reviewer')
+    assert.equal(result.pending.label, '稍后评审')
+    assert.equal(result.pending.name, 'later')
+    assert.match(result.pending.id, /^pending-/u)
+    const state = await team.state('root', new AbortController().signal)
+    assert.deepEqual(state.members.find(member => member.id === result.pending.id), {
+      id: result.pending.id,
+      parentId: 'child-a',
+      depth: 2,
+      name: 'later',
+      label: '稍后评审',
+      mode: 'pending',
+      activity: 'inactive',
+      hasChildren: false,
+      presetId: 'reviewer',
+      pending: true,
+      createdAt: result.pending.createdAt,
+    })
+
     await assert.rejects(
-      team.add({ sessionId: 'root', label: 'x', prompt: '   ' }, new AbortController().signal),
+      team.add({
+        sessionId: 'root', parentId: 'child-a', label: '重复', name: 'later', prompt: 'task',
+      }, new AbortController().signal),
+      error => error instanceof SubagentTeamError && error.status === 409,
+    )
+  } finally {
+    await cleanup()
+  }
+})
+
+test('pending members start with their stored preset and disappear from the pending list', async () => {
+  const { team, calls, home, cleanup } = await setup()
+  try {
+    const added = await team.add({
+      sessionId: 'root',
+      parentId: 'child-a',
+      presetId: 'reviewer',
+      label: '稍后评审',
+      name: 'later',
+    }, new AbortController().signal)
+    await assert.rejects(
+      team.startPending({ sessionId: 'root', pendingId: added.pending.id, prompt: '   ' }, new AbortController().signal),
       error => error instanceof SubagentTeamError && error.status === 422,
     )
+    const started = await team.startPending({
+      sessionId: 'root',
+      pendingId: added.pending.id,
+      presetId: 'writer',
+      prompt: '开始评审',
+    }, new AbortController().signal)
+    assert.deepEqual(started, {
+      member: { id: 'new-child', name: 'agent-3', parentId: 'child-a', messageId: 'message-1' },
+    })
+    const start = calls.find(call => call[0] === 'start')
+    assert.equal(start[1].label, '稍后评审')
+    assert.equal(start[1].name, 'later')
+    assert.equal(start[1].agentPreset, 'writer')
+    assert.deepEqual(start[1].prompt, [{ type: 'text', text: '开始评审' }])
+    assert.equal(start[1].delivery, 'caller')
+    const stored = JSON.parse(await readFile(join(home, 'subagent-studio', 'teams.json'), 'utf8'))
+    assert.deepEqual(stored.teams.root.pending, [])
+    const state = await team.state('root', new AbortController().signal)
+    assert.equal(state.members.some(member => member.id === added.pending.id), false)
+    await assert.rejects(
+      team.startPending({ sessionId: 'root', pendingId: added.pending.id, prompt: '再次' }, new AbortController().signal),
+      error => error instanceof SubagentTeamError && error.status === 404,
+    )
+  } finally {
+    await cleanup()
+  }
+})
+
+test('pending members can be removed without touching a real subagent session', async () => {
+  const { team, calls, cleanup } = await setup()
+  try {
+    const added = await team.add({
+      sessionId: 'root', label: '草稿成员', prompt: '',
+    }, new AbortController().signal)
+    const removed = await team.removePending({
+      sessionId: 'root', pendingId: added.pending.id,
+    }, new AbortController().signal)
+    assert.equal(removed.removed, added.pending.id)
+    const state = await team.state('root', new AbortController().signal)
+    assert.equal(state.members.some(member => member.id === added.pending.id), false)
+    assert.equal(calls.length, 0)
+  } finally {
+    await cleanup()
+  }
+})
+
+test('add rejects invalid names and broken presets', async () => {
+  const { team, cleanup } = await setup()
+  try {
     await assert.rejects(
       team.add({ sessionId: 'root', label: 'x', name: 'lead', prompt: 'task' }, new AbortController().signal),
       error => error instanceof SubagentTeamError && error.status === 422,

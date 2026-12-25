@@ -50,8 +50,14 @@ function memberTitle(member) {
   return member.label || member.name || member.id
 }
 
+function memberPresetName(presets, member) {
+  if (member.pending === true && member.presetId === null) return '继承父级'
+  return presetName(presets, member.presetId)
+}
+
 function renderTree({
   parentId, depth, childrenByParent, visible, presets, processing, onOpen, onAddChild, onArchive,
+  onStartPending, onRemovePending,
 }) {
   const children = childrenByParent.get(parentId) ?? []
   return children.filter(child => visible.has(child.id)).map(member => (
@@ -61,46 +67,71 @@ function renderTree({
           <div className="st-row-title">{memberTitle(member)}</div>
           <div className="st-row-meta">
             {member.label && member.name ? <code>{member.name}</code> : null}
-            <span>{presetName(presets, member.presetId)}</span>
-            <span>{MODE_LABELS[member.mode] ?? member.mode}</span>
+            <span>{memberPresetName(presets, member)}</span>
+            {member.pending === true ? null : <span>{MODE_LABELS[member.mode] ?? member.mode}</span>}
             <span className={`st-badge${member.activity === 'running' ? ' st-badge-running' : ''}`}>
-              {member.activity === 'running' ? '运行中' : '未运行'}
+              {member.pending === true ? '待启动' : member.activity === 'running' ? '运行中' : '未运行'}
             </span>
           </div>
         </div>
         <div className="st-row-actions">
-          {member.mode === 'external'
-            ? null
-            : (
-              <button
-                type="button"
-                className="st-button st-button-outline"
-                onClick={() => { onOpen(member) }}
-                disabled={processing}
-              >
-                打开
-              </button>
-            )}
-          {member.mode === 'continuable'
+          {member.pending === true
             ? (
-              <button
-                type="button"
-                className="st-button"
-                onClick={() => { onAddChild(member) }}
-                disabled={processing}
-              >
-                ＋子成员
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="st-button st-button-primary"
+                  onClick={() => { onStartPending(member) }}
+                  disabled={processing}
+                >
+                  启动
+                </button>
+                <button
+                  type="button"
+                  className="st-button st-button-danger"
+                  onClick={() => { onRemovePending(member) }}
+                  disabled={processing}
+                >
+                  移除
+                </button>
+              </>
             )
-            : null}
-          <button
-            type="button"
-            className="st-button st-button-danger"
-            onClick={() => { onArchive(member) }}
-            disabled={processing}
-          >
-            移出
-          </button>
+            : (
+              <>
+                {member.mode === 'external'
+                  ? null
+                  : (
+                    <button
+                      type="button"
+                      className="st-button st-button-outline"
+                      onClick={() => { onOpen(member) }}
+                      disabled={processing}
+                    >
+                      打开
+                    </button>
+                  )}
+                {member.mode === 'continuable'
+                  ? (
+                    <button
+                      type="button"
+                      className="st-button"
+                      onClick={() => { onAddChild(member) }}
+                      disabled={processing}
+                    >
+                      ＋子成员
+                    </button>
+                  )
+                  : null}
+                <button
+                  type="button"
+                  className="st-button st-button-danger"
+                  onClick={() => { onArchive(member) }}
+                  disabled={processing}
+                >
+                  移出
+                </button>
+              </>
+            )}
         </div>
       </div>
       {renderTree({
@@ -113,6 +144,8 @@ function renderTree({
         onOpen,
         onAddChild,
         onArchive,
+        onStartPending,
+        onRemovePending,
       })}
     </div>
   ))
@@ -125,8 +158,10 @@ function TeamSection({ sessionId, dismissOverlay, openSession }) {
   const [notice, setNotice] = useState(null)
   const [processing, setProcessing] = useState(false)
   const [archivedOpen, setArchivedOpen] = useState(false)
+  const [pendingStart, setPendingStart] = useState(null)
   const [form, setForm] = useState({ parentId: '', presetId: '', label: '', name: '', prompt: '' })
   const formRef = useRef(null)
+  const startPanelRef = useRef(null)
 
   const load = useCallback(async (quiet = false) => {
     if (!sessionId) return
@@ -172,15 +207,17 @@ function TeamSection({ sessionId, dismissOverlay, openSession }) {
   const archivedMembers = members.filter(member => hidden.has(member.id))
   const parentChoices = members.filter(member => visible.has(member.id) && member.mode === 'continuable')
 
+  useEffect(() => {
+    if (pendingStart !== null && !members.some(member => member.id === pendingStart.member.id && member.pending === true)) {
+      setPendingStart(null)
+    }
+  }, [members, pendingStart])
+
   const addMember = async event => {
     event.preventDefault()
     if (processing || state === null) return
     if (form.label.trim().length === 0) {
       setError('请填写成员名称')
-      return
-    }
-    if (form.prompt.trim().length === 0) {
-      setError('请填写成员的初始任务')
       return
     }
     setProcessing(true)
@@ -198,8 +235,67 @@ function TeamSection({ sessionId, dismissOverlay, openSession }) {
           prompt: form.prompt,
         },
       })
-      setNotice(`已添加成员：${payload.member?.name || payload.member?.id || form.label}`)
+      setNotice(payload.pending !== undefined
+        ? `已添加待启动成员：${payload.pending.label}`
+        : `已添加成员：${payload.member?.name || payload.member?.id || form.label}`)
       setForm(current => ({ ...current, label: '', name: '', prompt: '' }))
+      await load(true)
+    } catch (failure) {
+      setError(messageOf(failure))
+    } finally {
+      setProcessing(false)
+    }
+  }
+
+  const choosePendingStart = member => {
+    setPendingStart({ member, presetId: member.presetId ?? '', prompt: '' })
+    setNotice(`已选择待启动成员「${memberTitle(member)}」；填写任务后点击“确认启动”。`)
+    startPanelRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  }
+
+  const startPendingMember = async event => {
+    event.preventDefault()
+    if (processing || pendingStart === null) return
+    if (pendingStart.prompt.trim().length === 0) {
+      setError('请填写成员的初始任务')
+      return
+    }
+    setProcessing(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const payload = await request('pending/start', {
+        method: 'POST',
+        body: {
+          sessionId,
+          pendingId: pendingStart.member.id,
+          prompt: pendingStart.prompt,
+          presetId: pendingStart.presetId,
+        },
+      })
+      setNotice(`已启动成员：${payload.member?.name || pendingStart.member.label}`)
+      setPendingStart(null)
+      await load(true)
+    } catch (failure) {
+      setError(messageOf(failure))
+    } finally {
+      setProcessing(false)
+    }
+  }
+
+  const removePendingMember = async member => {
+    if (processing) return
+    if (!window.confirm(`移除待启动成员「${memberTitle(member)}」？它还没有创建会话。`)) return
+    setProcessing(true)
+    setError(null)
+    setNotice(null)
+    try {
+      await request('pending/remove', {
+        method: 'POST',
+        body: { sessionId, pendingId: member.id },
+      })
+      setNotice(`已移除待启动成员：${memberTitle(member)}`)
+      setPendingStart(current => current?.member.id === member.id ? null : current)
       await load(true)
     } catch (failure) {
       setError(messageOf(failure))
@@ -272,7 +368,7 @@ function TeamSection({ sessionId, dismissOverlay, openSession }) {
         <div className="st-heading">
           <h3 className="st-title">子代理团队</h3>
           <p className="st-desc">
-            由你手动添加和管理子代理成员；每个成员可选任意预设，也可以挂在任意可继续成员下面。模型不能自行创建子代理，成员完成时默认不通知主会话。
+            由你手动添加和管理子代理成员；每个成员可选任意预设，也可以挂在任意可继续成员下面。可以先添加“待启动成员”，之后再填任务启动。模型不能自行创建子代理，成员完成时默认不通知主会话。
           </p>
         </div>
         <div className="st-actions">
@@ -372,29 +468,99 @@ function TeamSection({ sessionId, dismissOverlay, openSession }) {
                 </label>
               </div>
               <label className="st-field">
-                <span className="st-label">初始任务</span>
+                <span className="st-label">初始任务（可选）</span>
                 <textarea
                   className="st-textarea"
                   value={form.prompt}
                   maxLength={100000}
                   rows={4}
                   onChange={event => { setForm(current => ({ ...current, prompt: event.target.value })) }}
-                  placeholder="这个成员要做什么？请把必要背景和验收标准写清楚。"
+                  placeholder="这个成员要做什么？请把必要背景和验收标准写清楚。留空则先保存为待启动成员。"
                   disabled={processing}
                 />
               </label>
               <div className="st-actions">
                 <button type="submit" className="st-button st-button-primary" disabled={processing}>
-                  {processing ? '处理中…' : '添加成员'}
+                  {processing ? '处理中…' : form.prompt.trim().length === 0 ? '添加待启动成员' : '添加成员'}
                 </button>
-                <span className="st-hint">成员创建后立即开始这一条任务；结果默认只留在这个成员的会话里。</span>
+                <span className="st-hint">填写任务会立即创建并开始；留空则只保存成员配置，之后再启动。</span>
               </div>
-              <p className="st-hint">暂不支持空成员延迟启动：官方子代理创建时必须带第一条任务。</p>
+              <p className="st-hint">待启动成员还没有创建子代理会话，不占同时在线名额；“启动”时才真正创建子代理。</p>
             </form>
+
+            {pendingStart === null
+              ? null
+              : (
+                <form className="st-form st-start-form" ref={startPanelRef} onSubmit={event => { void startPendingMember(event) }}>
+                  <div className="st-section-head">
+                    <h3 className="st-section-title">启动待启动成员 · {memberTitle(pendingStart.member)}</h3>
+                    <p className="st-section-desc">这个成员还没有创建会话。填写初始任务并确认后，才会在所选父成员下创建真正的子代理。</p>
+                  </div>
+                  <div className="st-field-row">
+                    <label className="st-field">
+                      <span className="st-label">父成员</span>
+                      <input
+                        className="st-input"
+                        value={parentChoices.find(member => member.id === pendingStart.member.parentId)?.label
+                          || (pendingStart.member.parentId === state.rootSessionId
+                            ? (state.rootTitle || '团队根')
+                            : pendingStart.member.parentId)}
+                        disabled
+                        readOnly
+                      />
+                    </label>
+                    <label className="st-field">
+                      <span className="st-label">成员预设</span>
+                      <select
+                        className="st-select"
+                        value={pendingStart.presetId}
+                        onChange={event => {
+                          setPendingStart(current => current === null ? current : { ...current, presetId: event.target.value })
+                        }}
+                        disabled={processing}
+                      >
+                        <option value="">继承父级当前组合</option>
+                        {presets.map(preset => (
+                          <option key={preset.id} value={preset.id} disabled={preset.broken !== undefined}>
+                            {preset.name || preset.id}{preset.isDefault ? '（当前默认）' : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                  <label className="st-field">
+                    <span className="st-label">初始任务</span>
+                    <textarea
+                      className="st-textarea"
+                      value={pendingStart.prompt}
+                      maxLength={100000}
+                      rows={4}
+                      onChange={event => {
+                        setPendingStart(current => current === null ? current : { ...current, prompt: event.target.value })
+                      }}
+                      placeholder="这个成员要做什么？请把必要背景和验收标准写清楚。"
+                      disabled={processing}
+                    />
+                  </label>
+                  <div className="st-actions">
+                    <button type="submit" className="st-button st-button-primary" disabled={processing}>
+                      {processing ? '处理中…' : '确认启动'}
+                    </button>
+                    <button
+                      type="button"
+                      className="st-button st-button-outline"
+                      onClick={() => { setPendingStart(null) }}
+                      disabled={processing}
+                    >
+                      取消
+                    </button>
+                  </div>
+                </form>
+              )}
 
             <div className="st-tree">
               {members.length === 0
-                ? <div className="st-empty">团队里还没有子代理成员。填写上方任务并添加一个。</div>
+                ? <div className="st-empty">团队里还没有子代理成员。填写上方内容并添加一个，初始任务留空会保存为待启动成员。</div>
                 : renderTree({
                   parentId: state.rootSessionId,
                   depth: 1,
@@ -405,6 +571,8 @@ function TeamSection({ sessionId, dismissOverlay, openSession }) {
                   onOpen: openMember,
                   onAddChild: chooseParent,
                   onArchive: archiveMember,
+                  onStartPending: choosePendingStart,
+                  onRemovePending: removePendingMember,
                 })}
             </div>
 

@@ -30,6 +30,31 @@ export function normalizeHidden(value) {
   return [...new Set(value.filter(id => typeof id === 'string' && id.length > 0))].slice(0, 5000)
 }
 
+/** 规范化待启动成员列表；无效条目被跳过，避免坏数据阻塞整个团队。 */
+export function normalizePending(value) {
+  if (!Array.isArray(value)) return []
+  const result = []
+  const seen = new Set()
+  for (const entry of value) {
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) continue
+    if (typeof entry.id !== 'string' || entry.id.length === 0 || seen.has(entry.id)) continue
+    if (typeof entry.parentId !== 'string' || entry.parentId.length === 0) continue
+    seen.add(entry.id)
+    result.push({
+      id: entry.id,
+      parentId: entry.parentId,
+      presetId: typeof entry.presetId === 'string' ? entry.presetId.trim() : '',
+      label: typeof entry.label === 'string' && entry.label.trim().length > 0
+        ? entry.label.trim().slice(0, 200)
+        : '新成员',
+      name: typeof entry.name === 'string' ? entry.name.trim().slice(0, 32) : '',
+      createdAt: Number.isSafeInteger(entry.createdAt) ? entry.createdAt : 0,
+    })
+    if (result.length >= 1000) break
+  }
+  return result
+}
+
 /** 计算成员及其全部后代的会话 ID（包含自身）。 */
 export function subtreeIds(members, id) {
   const children = new Map()

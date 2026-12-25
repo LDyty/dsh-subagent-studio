@@ -7,7 +7,9 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { normalizeHidden, subtreeIds, validateAgentName, visibleMemberIds } from './team-util.js'
+import {
+  normalizeHidden, normalizePending, subtreeIds, validateAgentName, visibleMemberIds,
+} from './team-util.js'
 
 const STORE_VERSION = 1
 const MAX_PROMPT_CHARS = 100_000
@@ -54,7 +56,7 @@ export class SubagentTeam {
         : join(homedir(), '.dsh'))
     /** 团队数据文件。 */
     this.file = join(home, 'subagent-studio', 'teams.json')
-    /** root session id -> { hidden: string[] } */
+    /** root session id -> { hidden: string[], pending: PendingMember[] } */
     this.teams = {}
     /** 文件级错误。 */
     this.fileError = null
@@ -104,13 +106,16 @@ export class SubagentTeam {
     }
     for (const [rootId, value] of Object.entries(raw ?? {})) {
       if (typeof rootId !== 'string' || rootId.length === 0) continue
-      teams[rootId] = { hidden: normalizeHidden(value?.hidden) }
+      teams[rootId] = {
+        hidden: normalizeHidden(value?.hidden),
+        pending: normalizePending(value?.pending),
+      }
     }
     this.teams = teams
   }
 
   team(rootId) {
-    return this.teams[rootId] ?? { hidden: [] }
+    return this.teams[rootId] ?? { hidden: [], pending: [] }
   }
 
   subagents() {
@@ -212,6 +217,25 @@ export class SubagentTeam {
         presetId,
       })
     }
+    const team = this.team(rootId)
+    const parentDepths = new Map(members.map(member => [member.id, member.depth]))
+    for (const pending of team.pending) {
+      const parentDepth = pending.parentId === rootId ? 0 : parentDepths.get(pending.parentId)
+      if (parentDepth === undefined) continue
+      members.push({
+        id: pending.id,
+        parentId: pending.parentId,
+        depth: parentDepth + 1,
+        name: pending.name.length === 0 ? null : pending.name,
+        label: pending.label,
+        mode: 'pending',
+        activity: 'inactive',
+        hasChildren: false,
+        presetId: pending.presetId.length === 0 ? null : pending.presetId,
+        pending: true,
+        createdAt: pending.createdAt,
+      })
+    }
     let capacity
     const liveRoot = this.ctx.get('agents')?.get(rootId)
     if (liveRoot !== undefined && typeof subagents.capacityOf === 'function') {
@@ -231,10 +255,59 @@ export class SubagentTeam {
       presets,
       members,
       diagnostics,
-      hidden: this.team(rootId).hidden,
+      hidden: team.hidden,
       ...(capacity === undefined ? {} : { capacity }),
       modelCreationBlocked: true,
       ...(this.fileError === null ? {} : { fileError: this.fileError }),
+    }
+  }
+
+  async validatePresetId(presetId) {
+    if (presetId.length === 0) return
+    const presets = this.ctx.get('agentPresets')
+    if (presets === undefined) throw new SubagentTeamError(503, '宿主 Agent 预设服务不可用')
+    const listed = presets.list()
+    const rows = listed !== undefined && typeof listed.then === 'function' ? await listed : listed
+    const row = rows.find(candidate => candidate.id === presetId)
+    if (row === undefined) throw new SubagentTeamError(422, `找不到预设「${presetId}」`)
+    if (row.broken !== undefined) throw new SubagentTeamError(422, `预设「${presetId}」当前无法加载：${row.broken}`)
+  }
+
+  validateParentForChild(members, parentId, rootId, hidden) {
+    if (parentId === rootId) return
+    const parent = members.find(entry => entry.kind === 'child' && entry.id === parentId)
+    if (parent === undefined) throw new SubagentTeamError(404, '父成员不在当前团队中')
+    if (parent.mode !== 'continuable') {
+      throw new SubagentTeamError(422, '只有可继续的成员才能添加子成员')
+    }
+    if (!visibleMemberIds(members, hidden, rootId).has(parentId)) {
+      throw new SubagentTeamError(409, '父成员或其祖先已被移出团队；请先恢复显示')
+    }
+  }
+
+  async createRealMember({ rootId, parentId, presetId, label, name, prompt, signal }) {
+    const subagents = this.subagents()
+    const controller = this.ctx.get('sessionController')
+    if (controller === undefined) throw new SubagentTeamError(503, '宿主 Session 控制器不可用')
+    const resolved = await controller.resolveAgent(rootId)
+    if ('error' in resolved) throw new SubagentTeamError(404, messageOf(resolved.error))
+    if (resolved.agent?.id !== rootId) throw new SubagentTeamError(409, '团队根会话没有解析到对应 Agent')
+    const activation = await subagents.startUserActivation({
+      root: resolved.agent,
+      parentSessionId: parentId,
+      provider: 'spawn',
+      label,
+      ...(name.length === 0 ? {} : { name }),
+      ...(presetId.length === 0 ? {} : { agentPreset: presetId }),
+      prompt: [{ type: 'text', text: prompt }],
+      signal,
+      delivery: 'caller',
+    })
+    return {
+      id: activation.childId,
+      name: activation.name,
+      parentId,
+      messageId: activation.messageId,
     }
   }
 
@@ -255,26 +328,10 @@ export class SubagentTeam {
         : cleanId(body.parentId, '父成员 ID')
       const subagents = this.subagents()
       const members = await subagents.listDescendants(rootId, signal)
-      if (parentId !== rootId) {
-        const parent = members.find(entry => entry.kind === 'child' && entry.id === parentId)
-        if (parent === undefined) throw new SubagentTeamError(404, '父成员不在当前团队中')
-        if (parent.mode !== 'continuable') {
-          throw new SubagentTeamError(422, '只有可继续的成员才能添加子成员')
-        }
-        if (!visibleMemberIds(members, this.team(rootId).hidden, rootId).has(parentId)) {
-          throw new SubagentTeamError(409, '父成员或其祖先已被移出团队；请先恢复显示')
-        }
-      }
+      const team = this.team(rootId)
+      this.validateParentForChild(members, parentId, rootId, team.hidden)
       const presetId = typeof body.presetId === 'string' ? body.presetId.trim() : ''
-      if (presetId.length > 0) {
-        const presets = this.ctx.get('agentPresets')
-        if (presets === undefined) throw new SubagentTeamError(503, '宿主 Agent 预设服务不可用')
-        const listed = presets.list()
-        const rows = listed !== undefined && typeof listed.then === 'function' ? await listed : listed
-        const row = rows.find(candidate => candidate.id === presetId)
-        if (row === undefined) throw new SubagentTeamError(422, `找不到预设「${presetId}」`)
-        if (row.broken !== undefined) throw new SubagentTeamError(422, `预设「${presetId}」当前无法加载：${row.broken}`)
-      }
+      await this.validatePresetId(presetId)
       const label = typeof body.label === 'string' && body.label.trim().length > 0
         ? body.label.trim().slice(0, 200)
         : '新成员'
@@ -282,36 +339,116 @@ export class SubagentTeam {
       if (name.length > 0) {
         const problem = validateAgentName(name)
         if (problem !== null) throw new SubagentTeamError(422, problem)
+        const duplicate = members.some(entry => entry.kind === 'child'
+          && entry.parentId === parentId && 'name' in entry && entry.name === name)
+          || team.pending.some(entry => entry.parentId === parentId && entry.name === name)
+        if (duplicate) throw new SubagentTeamError(409, `父成员下已经有名为「${name}」的成员或待启动成员`)
       }
+      const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : ''
+      if (prompt.length > MAX_PROMPT_CHARS) {
+        throw new SubagentTeamError(422, `初始任务不能超过 ${MAX_PROMPT_CHARS} 个字符`)
+      }
+      if (prompt.length === 0) {
+        if (team.pending.length >= 1000) {
+          throw new SubagentTeamError(409, '待启动成员数量已达上限（1000）')
+        }
+        const pending = {
+          id: `pending-${randomUUID()}`,
+          parentId,
+          presetId,
+          label,
+          name,
+          createdAt: Date.now(),
+        }
+        const next = {
+          ...this.teams,
+          [rootId]: { ...team, pending: [...team.pending, pending] },
+        }
+        await this.writeTeams(next)
+        return { pending }
+      }
+      const member = await this.createRealMember({
+        rootId, parentId, presetId, label, name, prompt, signal,
+      })
+      return { member }
+    })
+  }
+
+  async startPending(body, signal) {
+    await this.init()
+    return this.enqueue(async () => {
+      if (this.closed) throw new SubagentTeamError(503, '子代理团队服务已关闭')
+      if (this.fileError !== null) {
+        throw new SubagentTeamError(409, '团队数据文件存在错误，已禁止写入；请先修复数据文件')
+      }
+      if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+        throw new SubagentTeamError(422, '请求体必须是对象')
+      }
+      const sessionId = cleanId(body.sessionId, '会话 ID')
+      const pendingId = cleanId(body.pendingId, '待启动成员 ID')
       const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : ''
       if (prompt.length === 0) throw new SubagentTeamError(422, '请填写成员的初始任务')
       if (prompt.length > MAX_PROMPT_CHARS) {
         throw new SubagentTeamError(422, `初始任务不能超过 ${MAX_PROMPT_CHARS} 个字符`)
       }
-      const controller = this.ctx.get('sessionController')
-      if (controller === undefined) throw new SubagentTeamError(503, '宿主 Session 控制器不可用')
-      const resolved = await controller.resolveAgent(rootId)
-      if ('error' in resolved) throw new SubagentTeamError(404, messageOf(resolved.error))
-      if (resolved.agent?.id !== rootId) throw new SubagentTeamError(409, '团队根会话没有解析到对应 Agent')
-      const activation = await subagents.startUserActivation({
-        root: resolved.agent,
-        parentSessionId: parentId,
-        provider: 'spawn',
-        label,
-        ...(name.length === 0 ? {} : { name }),
-        ...(presetId.length === 0 ? {} : { agentPreset: presetId }),
-        prompt: [{ type: 'text', text: prompt }],
+      const rootId = await this.rootIdOf(sessionId, signal)
+      const team = this.team(rootId)
+      const pending = team.pending.find(entry => entry.id === pendingId)
+      if (pending === undefined) throw new SubagentTeamError(404, '该待启动成员不存在')
+      const presetId = body.presetId === undefined
+        ? pending.presetId
+        : typeof body.presetId === 'string' ? body.presetId.trim() : ''
+      await this.validatePresetId(presetId)
+      const subagents = this.subagents()
+      const members = await subagents.listDescendants(rootId, signal)
+      this.validateParentForChild(members, pending.parentId, rootId, team.hidden)
+      const member = await this.createRealMember({
+        rootId,
+        parentId: pending.parentId,
+        presetId,
+        label: pending.label,
+        name: pending.name,
+        prompt,
         signal,
-        delivery: 'caller',
       })
-      return {
-        member: {
-          id: activation.childId,
-          name: activation.name,
-          parentId,
-          messageId: activation.messageId,
+      const next = {
+        ...this.teams,
+        [rootId]: {
+          ...team,
+          pending: team.pending.filter(entry => entry.id !== pendingId),
         },
       }
+      await this.writeTeams(next)
+      return { member }
+    })
+  }
+
+  async removePending(body, signal) {
+    await this.init()
+    return this.enqueue(async () => {
+      if (this.closed) throw new SubagentTeamError(503, '子代理团队服务已关闭')
+      if (this.fileError !== null) {
+        throw new SubagentTeamError(409, '团队数据文件存在错误，已禁止写入；请先修复数据文件')
+      }
+      if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+        throw new SubagentTeamError(422, '请求体必须是对象')
+      }
+      const sessionId = cleanId(body.sessionId, '会话 ID')
+      const pendingId = cleanId(body.pendingId, '待启动成员 ID')
+      const rootId = await this.rootIdOf(sessionId, signal)
+      const team = this.team(rootId)
+      if (!team.pending.some(entry => entry.id === pendingId)) {
+        throw new SubagentTeamError(404, '该待启动成员不存在')
+      }
+      const next = {
+        ...this.teams,
+        [rootId]: {
+          ...team,
+          pending: team.pending.filter(entry => entry.id !== pendingId),
+        },
+      }
+      await this.writeTeams(next)
+      return { removed: pendingId }
     })
   }
 
@@ -334,12 +471,13 @@ export class SubagentTeam {
       const members = descendants.filter(entry => entry.kind === 'child')
       const target = members.find(entry => entry.id === childId)
       if (target === undefined) throw new SubagentTeamError(404, '该成员不在当前团队中')
-      const hidden = new Set(this.team(rootId).hidden)
+      const team = this.team(rootId)
+      const hidden = new Set(team.hidden)
       if (archived) hidden.add(childId)
       else hidden.delete(childId)
       const next = {
         ...this.teams,
-        [rootId]: { hidden: [...hidden] },
+        [rootId]: { ...team, hidden: [...hidden] },
       }
       await this.writeTeams(next)
       const warnings = []

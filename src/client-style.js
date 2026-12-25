@@ -52,6 +52,10 @@ export const STYLE = `
   border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-lg);
   background: var(--dsw-alias-bg-layer-1);
 }
+.st-start-form { border-color: var(--dsw-alias-state-business-primary); }
+.st-section-head { display: flex; flex-direction: column; gap: 3px; }
+.st-section-title { margin: 0; font-size: 12px; font-weight: 500; line-height: 19px; overflow-wrap: anywhere; }
+.st-section-desc { margin: 0; font-size: 11px; line-height: 17px; color: var(--dsw-alias-label-tertiary); }
 .st-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .st-field-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
 .st-label { font-size: 11px; font-weight: 500; color: var(--dsw-alias-label-secondary); }

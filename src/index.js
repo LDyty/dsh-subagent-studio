@@ -106,6 +106,18 @@ export async function apply(ctx) {
         fetch: handle(async request => team.add(await readJson(request), request.signal), logger),
       },
       {
+        path: `${API_PREFIX}/pending/start`,
+        methods: ['POST'],
+        requestBody: 'buffered',
+        fetch: handle(async request => team.startPending(await readJson(request), request.signal), logger),
+      },
+      {
+        path: `${API_PREFIX}/pending/remove`,
+        methods: ['POST'],
+        requestBody: 'buffered',
+        fetch: handle(async request => team.removePending(await readJson(request), request.signal), logger),
+      },
+      {
         path: `${API_PREFIX}/archive`,
         methods: ['POST'],
         requestBody: 'buffered',
