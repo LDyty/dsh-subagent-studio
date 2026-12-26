@@ -217,7 +217,7 @@ function TeamSection({ sessionId, dismissOverlay, openSession }) {
     event.preventDefault()
     if (processing || state === null) return
     if (form.label.trim().length === 0) {
-      setError('请填写成员名称')
+      setError('请填写成员标签')
       return
     }
     setProcessing(true)
@@ -409,7 +409,7 @@ function TeamSection({ sessionId, dismissOverlay, openSession }) {
             <details className="st-help">
               <summary>使用流程与原因</summary>
               <ol className="st-help-steps">
-                <li>选父成员和成员预设，填「成员名称」；初始任务留空。</li>
+                <li>选父成员和成员预设，填「成员标签」；初始任务留空。</li>
                 <li>点「添加待启动成员」，这时只保存配置，还没有创建子代理会话。</li>
                 <li>需要时点该成员的「启动」，填写任务（可改选预设），确认后成为真实子代理。</li>
                 <li>不需要的待启动成员点「移除」；真实成员用「打开」「＋子成员」「移出」。</li>
@@ -455,7 +455,7 @@ function TeamSection({ sessionId, dismissOverlay, openSession }) {
               </div>
               <div className="st-field-row">
                 <label className="st-field">
-                  <span className="st-label">成员名称</span>
+                  <span className="st-label">成员标签（显示用）</span>
                   <input
                     className="st-input"
                     value={form.label}
@@ -464,9 +464,10 @@ function TeamSection({ sessionId, dismissOverlay, openSession }) {
                     placeholder="例如：需求评审"
                     disabled={processing}
                   />
+                  <span className="st-hint">在面板和 list_agents 里显示；不写进系统提示词。</span>
                 </label>
                 <label className="st-field">
-                  <span className="st-label">代理名称（可选）</span>
+                  <span className="st-label">代理名称（模型互称用，可选）</span>
                   <input
                     className="st-input"
                     value={form.name}
@@ -476,6 +477,7 @@ function TeamSection({ sessionId, dismissOverlay, openSession }) {
                     disabled={processing}
                     spellCheck={false}
                   />
+                  <span className="st-hint">模型用它寻址，例如 reviewer；嵌套后是 reviewer/checker。</span>
                 </label>
               </div>
               <label className="st-field">
@@ -489,6 +491,7 @@ function TeamSection({ sessionId, dismissOverlay, openSession }) {
                   placeholder="这个成员要做什么？请把必要背景和验收标准写清楚。留空则先保存为待启动成员。"
                   disabled={processing}
                 />
+                <span className="st-hint">子成员会收到这条任务；父成员不会自动看到任务内容或完成通知。职责请用角色预设或在任务里写清。</span>
               </label>
               <div className="st-actions">
                 <button type="submit" className="st-button st-button-primary" disabled={processing}>
