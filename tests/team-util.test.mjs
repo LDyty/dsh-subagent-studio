@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  isModelCreationTool, normalizeHidden, normalizePending, subtreeIds, validateAgentName, visibleMemberIds,
+  DEFAULT_ROOT_NAME, isModelCreationTool, normalizeHidden, normalizePending, normalizeRootName,
+  subtreeIds, validateAgentName, validateRootAgentName, visibleMemberIds,
 } from '../src/team-util.js'
 
 test('model creation tools are recognized without catching control or task tools', () => {
@@ -19,6 +20,19 @@ test('agent names accept optional lower-case names and reject lead or invalid sy
   assert.match(validateAgentName('lead'), /lead/u)
   assert.match(validateAgentName('Reviewer'), /小写/u)
   assert.match(validateAgentName('reviewer_1'), /小写/u)
+  assert.match(validateAgentName('boss', 'boss'), /根代理/u)
+  assert.equal(validateAgentName('boss', 'lead'), null)
+})
+
+test('root names use the same lower-case rule and allow the default lead', () => {
+  assert.equal(validateRootAgentName('lead'), null)
+  assert.equal(validateRootAgentName('product-lead'), null)
+  assert.match(validateRootAgentName(''), /不能为空/u)
+  assert.match(validateRootAgentName('主产品经理'), /小写字母/u)
+  assert.match(validateRootAgentName('Lead'), /小写字母/u)
+  assert.equal(normalizeRootName('custom-root'), 'custom-root')
+  assert.equal(normalizeRootName('无效'), DEFAULT_ROOT_NAME)
+  assert.equal(normalizeRootName(undefined), DEFAULT_ROOT_NAME)
 })
 
 test('hidden members remove their whole subtree from the visible team', () => {

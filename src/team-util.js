@@ -6,6 +6,9 @@
 const ROOT_SESSION = 'lead'
 const AGENT_NAME = /^[a-z][a-z0-9-]{0,31}$/u
 
+/** 根代理的默认代理名称。 */
+export const DEFAULT_ROOT_NAME = 'lead'
+
 const FIXED_CREATION_TOOLS = new Set(['workflow', 'ralph'])
 
 /** 该模型工具是否会创建新的子代理会话。 */
@@ -15,13 +18,28 @@ export function isModelCreationTool(name) {
 }
 
 /** 校验可选的子代理名称；返回错误文字或 null。 */
-export function validateAgentName(name) {
+export function validateAgentName(name, rootName = ROOT_SESSION) {
   if (typeof name !== 'string' || name.length === 0) return null
   if (name === ROOT_SESSION) return '子代理名称不能是 lead'
+  if (rootName !== ROOT_SESSION && name === rootName) return `子代理名称不能与根代理名称「${rootName}」相同`
   if (!AGENT_NAME.test(name)) {
     return '子代理名称只能使用 1–32 个小写字母、数字和连字符，并且以字母开头'
   }
   return null
+}
+
+/** 校验根代理名称；返回错误文字或 null。与子代理名称使用同一套 ASCII 规则。 */
+export function validateRootAgentName(name) {
+  if (typeof name !== 'string' || name.length === 0) return '根代理名称不能为空'
+  if (!AGENT_NAME.test(name)) {
+    return '根代理名称只能使用 1–32 个小写字母、数字和连字符，并且以字母开头'
+  }
+  return null
+}
+
+/** 规范化持久化的根代理名称；无效值回落到默认名称。 */
+export function normalizeRootName(value) {
+  return typeof value === 'string' && AGENT_NAME.test(value) ? value : DEFAULT_ROOT_NAME
 }
 
 /** 规范化持久化的隐藏成员列表。 */

@@ -102,4 +102,20 @@ export const STYLE = `
 .st-archived-list { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
 .st-archived-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 6px; border-radius: var(--dsw-radius-sm); background: var(--dsw-alias-bg-layer-2); font-size: 11px; }
 .st-loading { padding: 10px 2px; font-size: 11px; color: var(--dsw-alias-label-tertiary); }
+.st-root-name { display: flex; flex-direction: column; gap: 5px; margin: 0; }
+.st-root-name-row { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; }
+.st-root-name-label {
+  display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 160px;
+  font-size: 11px; font-weight: 500; line-height: 17px; color: var(--dsw-alias-label-secondary);
+}
+.st-root-name-dock {
+  width: 100%; margin: 0 0 8px; padding: 8px 10px;
+  border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-lg);
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary); font-size: 12px; line-height: 18px;
+}
+.st-root-name-dock *, .st-root-name-dock *::before, .st-root-name-dock *::after { box-sizing: border-box; }
+.st-root-name-dock button, .st-root-name-dock input { font: inherit; }
+.st-root-name-compact .st-hint { font-size: 10px; line-height: 15px; }
+.st-root-name-compact .st-banner { padding: 6px 8px; }
 `

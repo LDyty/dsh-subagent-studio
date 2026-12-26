@@ -100,6 +100,22 @@ export async function apply(ctx) {
         }, logger),
       },
       {
+        path: `${API_PREFIX}/root-name`,
+        methods: ['GET', 'POST'],
+        requestBody: 'buffered',
+        fetch: handle(async request => {
+          if (request.method === 'GET') {
+            const sessionId = new URL(request.url).searchParams.get('sessionId') ?? ''
+            if (sessionId.length === 0) throw new SubagentTeamError(422, '缺少 sessionId')
+            return team.rootNameInfo(sessionId, request.signal)
+          }
+          if (request.method === 'POST') {
+            return team.setRootName(await readJson(request), request.signal)
+          }
+          throw new SubagentTeamError(405, '不支持的请求方法')
+        }, logger),
+      },
+      {
         path: `${API_PREFIX}/add`,
         methods: ['POST'],
         requestBody: 'buffered',
@@ -130,4 +146,5 @@ export async function apply(ctx) {
   })
 
   await team.init()
+  await team.applyRootNames()
 }

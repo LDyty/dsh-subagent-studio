@@ -5,7 +5,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { STYLE } from './client-style.js'
-import { visibleMemberIds } from './team-util.js'
+import { validateRootAgentName, visibleMemberIds } from './team-util.js'
 
 const API_ROOT = 'api/subagent-studio'
 const POLL_MS = 5000
@@ -53,6 +53,104 @@ function memberTitle(member) {
 function memberPresetName(presets, member) {
   if (member.pending === true && member.presetId === null) return '继承父级'
   return presetName(presets, member.presetId)
+}
+
+/** 编辑团队根代理名称；空会话的 composer dock 与会话面板共用。 */
+function RootNameEditor({ sessionId, compact = false }) {
+  const [name, setName] = useState('')
+  const [savedName, setSavedName] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState(null)
+  const [notice, setNotice] = useState(null)
+
+  const load = useCallback(async () => {
+    if (sessionId === undefined) return
+    setLoading(true)
+    try {
+      const payload = await request(`root-name?sessionId=${encodeURIComponent(sessionId)}`)
+      setName(payload.rootName)
+      setSavedName(payload.rootName)
+      setError(null)
+    } catch (failure) {
+      setError(messageOf(failure))
+    } finally {
+      setLoading(false)
+    }
+  }, [sessionId])
+
+  useEffect(() => { void load() }, [load])
+
+  const save = async event => {
+    event.preventDefault()
+    if (saving || sessionId === undefined) return
+    const rootName = name.trim()
+    const problem = validateRootAgentName(rootName)
+    if (problem !== null) {
+      setError(problem)
+      setNotice(null)
+      return
+    }
+    setSaving(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const payload = await request('root-name', {
+        method: 'POST',
+        body: { sessionId, rootName },
+      })
+      setName(payload.rootName)
+      setSavedName(payload.rootName)
+      setNotice('已保存根代理名称，后续请求使用新名称。')
+    } catch (failure) {
+      setError(messageOf(failure))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <form className={`st-root-name${compact ? ' st-root-name-compact' : ''}`} onSubmit={save}>
+      <div className="st-root-name-row">
+        <label className="st-root-name-label">
+          <span>根代理名称</span>
+          <input
+            className="st-input"
+            value={name}
+            onChange={event => { setName(event.target.value) }}
+            disabled={loading || saving}
+            maxLength={32}
+            placeholder="lead"
+            spellCheck={false}
+            autoComplete="off"
+          />
+        </label>
+        <button
+          type="submit"
+          className="st-button st-button-primary"
+          disabled={loading || saving || name.trim() === savedName}
+        >
+          {saving ? '保存中…' : '保存'}
+        </button>
+      </div>
+      <p className="st-hint">
+        默认 lead；用于模型互称（list_agents / send_message）和身份提示。只允许 1–32 个小写字母、数字和连字符，且以字母开头。
+      </p>
+      {error === null ? null : <p className="st-banner st-banner-error">{error}</p>}
+      {notice === null ? null : <p className="st-banner st-banner-notice">{notice}</p>}
+    </form>
+  )
+}
+
+/** 空会话阶段没有会话侧栏的团队面板；在输入区上方提供根代理名称设置。 */
+function RootNameDock({ sessionId, useSession }) {
+  const blank = useSession(session => session.blank)
+  if (sessionId === undefined || !blank) return null
+  return (
+    <div className="st-root-name-dock">
+      <RootNameEditor sessionId={sessionId} compact />
+    </div>
+  )
 }
 
 function renderTree({
@@ -399,6 +497,8 @@ function TeamSection({ sessionId, dismissOverlay, openSession }) {
               <span>模型创建：已禁用</span>
             </div>
 
+            <RootNameEditor sessionId={state.rootSessionId} />
+
             {state.rootSessionId !== sessionId
               ? <p className="st-banner st-banner-muted">当前会话是子代理；这里显示它所属的团队根。</p>
               : null}
@@ -649,4 +749,11 @@ export function apply(ctx) {
       },
     }),
   }, TeamSection)), 'subagent-studio: session panel section')
+
+  ctx.effect(() => ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
+    name: 'conversation.input.dock',
+    id: 'subagent-root-name',
+    order: 60,
+    label: '根代理名称',
+  }, RootNameDock)), 'subagent-studio: root name dock')
 }

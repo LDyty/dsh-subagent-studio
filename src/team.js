@@ -8,7 +8,8 @@ import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import {
-  normalizeHidden, normalizePending, subtreeIds, validateAgentName, visibleMemberIds,
+  DEFAULT_ROOT_NAME, normalizeHidden, normalizePending, normalizeRootName, subtreeIds,
+  validateAgentName, validateRootAgentName, visibleMemberIds,
 } from './team-util.js'
 
 const STORE_VERSION = 1
@@ -56,7 +57,7 @@ export class SubagentTeam {
         : join(homedir(), '.dsh'))
     /** 团队数据文件。 */
     this.file = join(home, 'subagent-studio', 'teams.json')
-    /** root session id -> { hidden: string[], pending: PendingMember[] } */
+    /** root session id -> { rootName: string, hidden: string[], pending: PendingMember[] } */
     this.teams = {}
     /** 文件级错误。 */
     this.fileError = null
@@ -107,6 +108,7 @@ export class SubagentTeam {
     for (const [rootId, value] of Object.entries(raw ?? {})) {
       if (typeof rootId !== 'string' || rootId.length === 0) continue
       teams[rootId] = {
+        rootName: normalizeRootName(value?.rootName),
         hidden: normalizeHidden(value?.hidden),
         pending: normalizePending(value?.pending),
       }
@@ -115,7 +117,7 @@ export class SubagentTeam {
   }
 
   team(rootId) {
-    return this.teams[rootId] ?? { hidden: [], pending: [] }
+    return this.teams[rootId] ?? { rootName: DEFAULT_ROOT_NAME, hidden: [], pending: [] }
   }
 
   subagents() {
@@ -251,6 +253,7 @@ export class SubagentTeam {
       rootSessionId: rootId,
       rootTitle: typeof rootView.values.title === 'string' ? rootView.values.title : null,
       rootPresetId: typeof rootView.values.agentPreset === 'string' ? rootView.values.agentPreset : null,
+      rootName: team.rootName,
       defaultPresetId: defaultId,
       presets,
       members,
@@ -259,6 +262,91 @@ export class SubagentTeam {
       ...(capacity === undefined ? {} : { capacity }),
       modelCreationBlocked: true,
       ...(this.fileError === null ? {} : { fileError: this.fileError }),
+    }
+  }
+
+  /** 读取团队根当前的模型可见代理名称。 */
+  async rootNameInfo(sessionId, signal) {
+    await this.init()
+    const rootId = await this.rootIdOf(sessionId, signal)
+    const team = this.team(rootId)
+    return {
+      rootSessionId: rootId,
+      rootName: team.rootName,
+      isRoot: rootId === sessionId,
+    }
+  }
+
+  /** 保存并应用根代理名称；成员名称与根名称冲突时拒绝。 */
+  async setRootName(body, signal) {
+    await this.init()
+    return this.enqueue(async () => {
+      if (this.closed) throw new SubagentTeamError(503, '子代理团队服务已关闭')
+      if (this.fileError !== null) {
+        throw new SubagentTeamError(409, '团队数据文件存在错误，已禁止写入；请先修复数据文件')
+      }
+      if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+        throw new SubagentTeamError(422, '请求体必须是对象')
+      }
+      const sessionId = cleanId(body.sessionId, '会话 ID')
+      if (typeof body.rootName !== 'string') throw new SubagentTeamError(422, '根代理名称必须是字符串')
+      const rootName = body.rootName.trim()
+      const problem = validateRootAgentName(rootName)
+      if (problem !== null) throw new SubagentTeamError(422, problem)
+      const rootId = await this.rootIdOf(sessionId, signal)
+      const team = this.team(rootId)
+      if (team.rootName === rootName) {
+        return { rootSessionId: rootId, rootName }
+      }
+      if (team.pending.some(entry => entry.name === rootName)) {
+        throw new SubagentTeamError(409, `根代理名称「${rootName}」与现有待启动成员名称冲突`)
+      }
+      try {
+        const members = await this.subagents().listDescendants(rootId, signal)
+        const conflict = members.find(entry => entry.kind === 'child' && 'name' in entry && entry.name === rootName)
+        if (conflict !== undefined) {
+          throw new SubagentTeamError(409, `根代理名称「${rootName}」与现有成员名称冲突`)
+        }
+      } catch (error) {
+        if (error instanceof SubagentTeamError) throw error
+        // 空会话还没有团队根 Agent 时没有成员可冲突；已存在的根 Agent 读取失败则不能放行。
+        if (this.ctx.get('agents')?.get(rootId) !== undefined) throw error
+      }
+      const subagents = this.subagents()
+      if (typeof subagents.setRootName !== 'function') {
+        throw new SubagentTeamError(501, '宿主子代理服务不支持配置根代理名称')
+      }
+      const previousName = team.rootName
+      subagents.setRootName(rootId, rootName)
+      try {
+        await this.writeTeams({
+          ...this.teams,
+          [rootId]: { ...team, rootName },
+        })
+      } catch (error) {
+        subagents.setRootName(rootId, previousName)
+        throw error
+      }
+      return { rootSessionId: rootId, rootName }
+    })
+  }
+
+  /** 启动时把持久化的根代理名称同步给宿主运行时。 */
+  async applyRootNames() {
+    await this.init()
+    const subagents = this.subagents()
+    if (typeof subagents.setRootName !== 'function') {
+      if (Object.values(this.teams).some(team => team.rootName !== DEFAULT_ROOT_NAME)) {
+        throw new SubagentTeamError(501, '宿主子代理服务不支持配置根代理名称')
+      }
+      return
+    }
+    for (const [rootId, team] of Object.entries(this.teams)) {
+      try {
+        subagents.setRootName(rootId, team.rootName)
+      } catch (error) {
+        this.warn(`无法应用根代理名称 ${rootId}：${messageOf(error)}`)
+      }
     }
   }
 
@@ -337,7 +425,7 @@ export class SubagentTeam {
         : '新成员'
       const name = typeof body.name === 'string' ? body.name.trim() : ''
       if (name.length > 0) {
-        const problem = validateAgentName(name)
+        const problem = validateAgentName(name, team.rootName)
         if (problem !== null) throw new SubagentTeamError(422, problem)
         const duplicate = members.some(entry => entry.kind === 'child'
           && entry.parentId === parentId && 'name' in entry && entry.name === name)
@@ -395,6 +483,8 @@ export class SubagentTeam {
       const team = this.team(rootId)
       const pending = team.pending.find(entry => entry.id === pendingId)
       if (pending === undefined) throw new SubagentTeamError(404, '该待启动成员不存在')
+      const pendingNameProblem = validateAgentName(pending.name, team.rootName)
+      if (pendingNameProblem !== null) throw new SubagentTeamError(422, pendingNameProblem)
       const presetId = body.presetId === undefined
         ? pending.presetId
         : typeof body.presetId === 'string' ? body.presetId.trim() : ''

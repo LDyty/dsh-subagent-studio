@@ -23,6 +23,7 @@ const members = [
 function makeContext(home, calls) {
   const sessions = {
     root: { header: { origin: undefined }, values: { title: '团队根', agentPreset: 'standard' } },
+    blank: { header: { origin: undefined }, values: {} },
     'child-a': { header: { origin: 'subagent', parentSession: 'root' }, values: { agentPreset: 'reviewer' } },
     'child-b': { header: { origin: 'subagent', parentSession: 'child-a' }, values: { agentPreset: 'writer' } },
     'child-c': { header: { origin: 'subagent', parentSession: 'root' }, values: {} },
@@ -36,6 +37,7 @@ function makeContext(home, calls) {
     },
     interrupt: (id, authority) => { calls.push(['interrupt', id, authority]) },
     capacityOf: () => ({ running: 1, limit: 8 }),
+    setRootName: (rootId, rootName) => { calls.push(['rootName', rootId, rootName]) },
   }
   const presets = {
     defaultId: 'standard',
@@ -254,6 +256,48 @@ test('add rejects invalid names and broken presets', async () => {
       team.add({ sessionId: 'root', parentId: 'child-c', label: 'x', prompt: 'task' }, new AbortController().signal),
       error => error instanceof SubagentTeamError && error.status === 422,
     )
+  } finally {
+    await cleanup()
+  }
+})
+
+test('root names default to lead, persist, apply to the host, and reject member conflicts', async () => {
+  const { team, calls, home, cleanup } = await setup()
+  const signal = new AbortController().signal
+  try {
+    assert.deepEqual(await team.rootNameInfo('blank', signal), {
+      rootSessionId: 'blank', rootName: 'lead', isRoot: true,
+    })
+    assert.equal((await team.state('root', signal)).rootName, 'lead')
+    await assert.rejects(
+      team.setRootName({ sessionId: 'root', rootName: 'Boss' }, signal),
+      error => error instanceof SubagentTeamError && error.status === 422,
+    )
+    await assert.rejects(
+      team.setRootName({ sessionId: 'root', rootName: 'agent-1' }, signal),
+      error => error instanceof SubagentTeamError && error.status === 409,
+    )
+    await team.add({ sessionId: 'root', label: '稍后', name: 'future-root', prompt: '' }, signal)
+    await assert.rejects(
+      team.setRootName({ sessionId: 'root', rootName: 'future-root' }, signal),
+      error => error instanceof SubagentTeamError && error.status === 409,
+    )
+    const saved = await team.setRootName({ sessionId: 'root', rootName: 'boss' }, signal)
+    assert.deepEqual(saved, { rootSessionId: 'root', rootName: 'boss' })
+    assert.ok(calls.some(call => call[0] === 'rootName' && call[1] === 'root' && call[2] === 'boss'))
+    assert.equal((await team.state('root', signal)).rootName, 'boss')
+    const stored = JSON.parse(await readFile(join(home, 'subagent-studio', 'teams.json'), 'utf8'))
+    assert.equal(stored.teams.root.rootName, 'boss')
+
+    const freshCalls = []
+    const fresh = new SubagentTeam(makeContext(home, freshCalls))
+    try {
+      await fresh.init()
+      await fresh.applyRootNames()
+      assert.ok(freshCalls.some(call => call[0] === 'rootName' && call[1] === 'root' && call[2] === 'boss'))
+    } finally {
+      await fresh.dispose()
+    }
   } finally {
     await cleanup()
   }
