@@ -109,7 +109,7 @@ test('state resolves a child session to its root and includes preset and capacit
   }
 })
 
-test('add calls the host user activation entry with caller delivery and the selected preset', async () => {
+test('add calls the host user activation entry with caller delivery, preset, and receipt guidance', async () => {
   const { team, calls, cleanup } = await setup()
   try {
     const result = await team.add({
@@ -131,7 +131,10 @@ test('add calls the host user activation entry with caller delivery and the sele
     assert.equal(start[1].label, '新成员')
     assert.equal(start[1].name, 'worker')
     assert.equal(start[1].agentPreset, 'writer')
-    assert.deepEqual(start[1].prompt, [{ type: 'text', text: '写一份检查报告' }])
+    assert.equal(start[1].prompt.length, 1)
+    assert.match(start[1].prompt[0].text, /^【子代理团队】/u)
+    assert.match(start[1].prompt[0].text, /最终输出不会自动送达，不算回执/u)
+    assert.ok(start[1].prompt[0].text.endsWith('\n\n写一份检查报告'))
     assert.equal(start[1].delivery, 'caller')
   } finally {
     await cleanup()
@@ -208,7 +211,8 @@ test('pending members start with their stored preset and disappear from the pend
     assert.equal(start[1].label, '稍后评审')
     assert.equal(start[1].name, 'later')
     assert.equal(start[1].agentPreset, 'writer')
-    assert.deepEqual(start[1].prompt, [{ type: 'text', text: '开始评审' }])
+    assert.match(start[1].prompt[0].text, /^【子代理团队】/u)
+    assert.ok(start[1].prompt[0].text.endsWith('\n\n开始评审'))
     assert.equal(start[1].delivery, 'caller')
     const stored = JSON.parse(await readFile(join(home, 'subagent-studio', 'teams.json'), 'utf8'))
     assert.deepEqual(stored.teams.root.pending, [])

@@ -15,6 +15,7 @@ import {
 const STORE_VERSION = 1
 const MAX_PROMPT_CHARS = 100_000
 const MAX_ID_CHARS = 200
+const INITIAL_TASK_NOTE = '【子代理团队】这份初始任务来自你的父成员。完成后必须用 send_message 向父成员发回执；本会话的最终输出不会自动送达，不算回执。身份介绍、报到、待命确认或简单问答也直接用 send_message 回复，不需要任务号或共享任务文件。'
 
 /** 带 HTTP 状态码的团队操作错误。 */
 export class SubagentTeamError extends Error {
@@ -387,7 +388,7 @@ export class SubagentTeam {
       label,
       ...(name.length === 0 ? {} : { name }),
       ...(presetId.length === 0 ? {} : { agentPreset: presetId }),
-      prompt: [{ type: 'text', text: prompt }],
+      prompt: [{ type: 'text', text: `${INITIAL_TASK_NOTE}\n\n${prompt}` }],
       signal,
       delivery: 'caller',
     })
