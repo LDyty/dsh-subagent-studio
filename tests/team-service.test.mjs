@@ -134,6 +134,7 @@ test('add calls the host user activation entry with caller delivery, preset, and
     assert.equal(start[1].prompt.length, 1)
     assert.match(start[1].prompt[0].text, /^【子代理团队】/u)
     assert.match(start[1].prompt[0].text, /最终输出不会自动送达，不算回执/u)
+    assert.match(start[1].prompt[0].text, /收到纯确认.*不需要再回复，避免来回确认/u)
     assert.ok(start[1].prompt[0].text.endsWith('\n\n写一份检查报告'))
     assert.equal(start[1].delivery, 'caller')
   } finally {
