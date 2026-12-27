@@ -20,7 +20,7 @@ const members = [
   },
 ]
 
-function makeContext(home, calls) {
+function makeContext(home, calls, extraServices = {}) {
   const sessions = {
     root: { header: { origin: undefined }, values: { title: '团队根', agentPreset: 'standard' } },
     blank: { header: { origin: undefined }, values: {} },
@@ -65,6 +65,7 @@ function makeContext(home, calls) {
     subagents,
     agentPresets: presets,
     agents: { get: id => id === 'root' ? rootAgent : undefined },
+    ...extraServices,
   }
   return {
     get: name => services[name],
@@ -305,6 +306,37 @@ test('root names default to lead, persist, apply to the host, and reject member 
     }
   } finally {
     await cleanup()
+  }
+})
+
+test('archive pauses active scheduled tasks targeting the removed member subtree', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'dsh-subagent-studio-'))
+  const calls = []
+  const schedule = {
+    catalog: async () => [
+      { id: 'task-a', status: 'active', target: { kind: 'session', sessionId: 'child-a' } },
+      { id: 'task-b', status: 'active', target: { kind: 'session', sessionId: 'child-b' } },
+      { id: 'task-c', status: 'active', target: { kind: 'session', sessionId: 'child-c' } },
+      { id: 'task-a-paused', status: 'paused', target: { kind: 'session', sessionId: 'child-a' } },
+      { id: 'task-new', status: 'active', target: { kind: 'new_once', sessionId: 'future' } },
+    ],
+    edit: async (request, actor) => {
+      calls.push(['scheduleEdit', request, actor])
+      return { id: request.id, ...request.patch }
+    },
+  }
+  const team = new SubagentTeam(makeContext(home, calls, { schedule }))
+  try {
+    await team.init()
+    const result = await team.archive({ sessionId: 'root', childId: 'child-a' }, new AbortController().signal)
+    assert.deepEqual(result.warnings, [])
+    assert.deepEqual(calls.filter(call => call[0] === 'scheduleEdit'), [
+      ['scheduleEdit', { id: 'task-a', action: 'update', patch: { active: false } }, 'child-a'],
+      ['scheduleEdit', { id: 'task-b', action: 'update', patch: { active: false } }, 'child-b'],
+    ])
+  } finally {
+    await team.dispose()
+    await rm(home, { recursive: true, force: true })
   }
 })
 

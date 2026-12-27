@@ -573,16 +573,48 @@ export class SubagentTeam {
       await this.writeTeams(next)
       const warnings = []
       if (archived) {
-        for (const id of subtreeIds(members, childId)) {
+        const removed = subtreeIds(members, childId)
+        for (const id of removed) {
           try {
             subagents.interrupt(id, { kind: 'user' })
           } catch (error) {
             warnings.push(`${id} 未能停止：${messageOf(error)}`)
           }
         }
+        warnings.push(...await this.pauseScheduledTasks(removed))
       }
       return { hidden: cleanWarnings([...hidden]), warnings }
     })
+  }
+
+  /**
+   * Pause active Host scheduled tasks whose fixed target belongs to a removed member subtree.
+   * The Schedule service is optional; a team without it keeps working without task changes.
+   * @param {readonly string[]} sessionIds 被移出团队的成员及其后代会话 ID。
+   * @returns {Promise<string[]>} 未能暂停的任务警告。
+   */
+  async pauseScheduledTasks(sessionIds) {
+    const schedule = typeof this.ctx.get === 'function' ? this.ctx.get('schedule') : undefined
+    if (schedule === undefined || sessionIds.length === 0) return []
+    const targets = new Set(sessionIds)
+    let tasks
+    try {
+      tasks = await schedule.catalog()
+    } catch (error) {
+      return [`自动化任务读取失败：${messageOf(error)}`]
+    }
+    const warnings = []
+    for (const task of tasks) {
+      if (task?.status !== 'active' || task?.target?.kind !== 'session' || !targets.has(task.target.sessionId)) continue
+      try {
+        await schedule.edit({
+          id: task.id, action: 'update', patch: { active: false },
+        }, task.target.sessionId)
+      } catch (error) {
+        warnings.push(`${task.id} 未能暂停：${messageOf(error)}`)
+      }
+    }
+    return warnings
   }
 
   async writeTeams(next) {
