@@ -65,6 +65,10 @@ export class SubagentTeam {
     this.closed = false
     this.queue = Promise.resolve()
     this.initPromise = undefined
+    /** root session id -> 宿主注册的静默结果交付释放函数。 */
+    this.teamResultDeliveryDisposers = new Map()
+    /** 是否已经提醒宿主缺少静默结果交付接口。 */
+    this.resultDeliveryWarned = false
   }
 
   /** 读取一次持久化数据。 */
@@ -182,6 +186,7 @@ export class SubagentTeam {
   async state(sessionId, signal) {
     await this.init()
     const rootId = await this.rootIdOf(sessionId, signal)
+    this.ensureTeamResultDelivery(rootId)
     const rootView = await this.observe(rootId, signal)
     const subagents = this.subagents()
     const descendants = await subagents.listDescendants(rootId, signal)
@@ -328,6 +333,7 @@ export class SubagentTeam {
         subagents.setRootName(rootId, previousName)
         throw error
       }
+      this.ensureTeamResultDelivery(rootId)
       return { rootSessionId: rootId, rootName }
     })
   }
@@ -336,18 +342,41 @@ export class SubagentTeam {
   async applyRootNames() {
     await this.init()
     const subagents = this.subagents()
-    if (typeof subagents.setRootName !== 'function') {
-      if (Object.values(this.teams).some(team => team.rootName !== DEFAULT_ROOT_NAME)) {
-        throw new SubagentTeamError(501, '宿主子代理服务不支持配置根代理名称')
+    const canSetRootName = typeof subagents.setRootName === 'function'
+    if (!canSetRootName && Object.values(this.teams).some(team => team.rootName !== DEFAULT_ROOT_NAME)) {
+      throw new SubagentTeamError(501, '宿主子代理服务不支持配置根代理名称')
+    }
+    for (const [rootId, team] of Object.entries(this.teams)) {
+      if (canSetRootName) {
+        try {
+          subagents.setRootName(rootId, team.rootName)
+        } catch (error) {
+          this.warn(`无法应用根代理名称 ${rootId}：${messageOf(error)}`)
+        }
+      }
+      this.ensureTeamResultDelivery(rootId)
+    }
+  }
+
+  /**
+   * 让宿主在冷恢复团队成员时保持 caller 结果交付，避免自动完成通知触发父成员。
+   * @param {string} rootId 团队根会话 ID。
+   */
+  ensureTeamResultDelivery(rootId) {
+    if (this.teamResultDeliveryDisposers.has(rootId)) return
+    const subagents = this.subagents()
+    if (typeof subagents.setTeamResultDelivery !== 'function') {
+      if (!this.resultDeliveryWarned) {
+        this.resultDeliveryWarned = true
+        this.warn('宿主子代理服务不支持团队成员静默结果交付；冷恢复的成员仍可能向父成员发送完成通知')
       }
       return
     }
-    for (const [rootId, team] of Object.entries(this.teams)) {
-      try {
-        subagents.setRootName(rootId, team.rootName)
-      } catch (error) {
-        this.warn(`无法应用根代理名称 ${rootId}：${messageOf(error)}`)
-      }
+    try {
+      const dispose = subagents.setTeamResultDelivery(rootId)
+      if (typeof dispose === 'function') this.teamResultDeliveryDisposers.set(rootId, dispose)
+    } catch (error) {
+      this.warn(`无法保持团队成员的静默结果交付 ${rootId}：${messageOf(error)}`)
     }
   }
 
@@ -456,6 +485,10 @@ export class SubagentTeam {
         await this.writeTeams(next)
         return { pending }
       }
+      if (this.teams[rootId] === undefined) {
+        await this.writeTeams({ ...this.teams, [rootId]: team })
+      }
+      this.ensureTeamResultDelivery(rootId)
       const member = await this.createRealMember({
         rootId, parentId, presetId, label, name, prompt, signal,
       })
@@ -493,6 +526,7 @@ export class SubagentTeam {
       const subagents = this.subagents()
       const members = await subagents.listDescendants(rootId, signal)
       this.validateParentForChild(members, pending.parentId, rootId, team.hidden)
+      this.ensureTeamResultDelivery(rootId)
       const member = await this.createRealMember({
         rootId,
         parentId: pending.parentId,
@@ -571,6 +605,7 @@ export class SubagentTeam {
         [rootId]: { ...team, hidden: [...hidden] },
       }
       await this.writeTeams(next)
+      this.ensureTeamResultDelivery(rootId)
       const warnings = []
       if (archived) {
         const removed = subtreeIds(members, childId)
@@ -639,6 +674,14 @@ export class SubagentTeam {
   async dispose() {
     this.closed = true
     await this.queue.catch(() => undefined)
+    for (const dispose of this.teamResultDeliveryDisposers.values()) {
+      try {
+        dispose()
+      } catch (error) {
+        this.warn(`释放团队成员静默结果交付注册失败：${messageOf(error)}`)
+      }
+    }
+    this.teamResultDeliveryDisposers.clear()
   }
 
   warn(message) {

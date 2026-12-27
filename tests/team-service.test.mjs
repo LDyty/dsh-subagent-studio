@@ -38,6 +38,10 @@ function makeContext(home, calls, extraServices = {}) {
     interrupt: (id, authority) => { calls.push(['interrupt', id, authority]) },
     capacityOf: () => ({ running: 1, limit: 8 }),
     setRootName: (rootId, rootName) => { calls.push(['rootName', rootId, rootName]) },
+    setTeamResultDelivery: rootId => {
+      calls.push(['teamDelivery', rootId])
+      return () => { calls.push(['teamDeliveryReleased', rootId]) }
+    },
   }
   const presets = {
     defaultId: 'standard',
@@ -111,7 +115,7 @@ test('state resolves a child session to its root and includes preset and capacit
 })
 
 test('add calls the host user activation entry with caller delivery, preset, and receipt guidance', async () => {
-  const { team, calls, cleanup } = await setup()
+  const { team, calls, home, cleanup } = await setup()
   try {
     const result = await team.add({
       sessionId: 'root',
@@ -138,6 +142,9 @@ test('add calls the host user activation entry with caller delivery, preset, and
     assert.match(start[1].prompt[0].text, /收到纯确认.*不需要再回复，避免来回确认/u)
     assert.ok(start[1].prompt[0].text.endsWith('\n\n写一份检查报告'))
     assert.equal(start[1].delivery, 'caller')
+    assert.ok(calls.some(call => call[0] === 'teamDelivery' && call[1] === 'root'))
+    const stored = JSON.parse(await readFile(join(home, 'subagent-studio', 'teams.json'), 'utf8'))
+    assert.deepEqual(stored.teams.root, { rootName: 'lead', hidden: [], pending: [] })
   } finally {
     await cleanup()
   }
@@ -241,7 +248,7 @@ test('pending members can be removed without touching a real subagent session', 
     assert.equal(removed.removed, added.pending.id)
     const state = await team.state('root', new AbortController().signal)
     assert.equal(state.members.some(member => member.id === added.pending.id), false)
-    assert.equal(calls.length, 0)
+    assert.deepEqual(calls.filter(call => call[0] === 'start' || call[0] === 'interrupt'), [])
   } finally {
     await cleanup()
   }
@@ -301,6 +308,7 @@ test('root names default to lead, persist, apply to the host, and reject member 
       await fresh.init()
       await fresh.applyRootNames()
       assert.ok(freshCalls.some(call => call[0] === 'rootName' && call[1] === 'root' && call[2] === 'boss'))
+      assert.ok(freshCalls.some(call => call[0] === 'teamDelivery' && call[1] === 'root'))
     } finally {
       await fresh.dispose()
     }
