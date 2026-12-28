@@ -114,6 +114,28 @@ test('state resolves a child session to its root and includes preset and capacit
   }
 })
 
+test('member activity follows the live Agent turn state rather than residency', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'dsh-subagent-studio-'))
+  const calls = []
+  const agents = {
+    get: id => ({
+      root: { id: 'root', status: 'idle' },
+      'child-a': { id: 'child-a', status: 'idle' },
+      'child-b': { id: 'child-b', status: 'running' },
+    })[id],
+  }
+  const team = new SubagentTeam(makeContext(home, calls, { agents }))
+  await team.init()
+  try {
+    const state = await team.state('root', new AbortController().signal)
+    assert.equal(state.members.find(member => member.id === 'child-a').activity, 'inactive')
+    assert.equal(state.members.find(member => member.id === 'child-b').activity, 'running')
+  } finally {
+    await team.dispose()
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
 test('add calls the host user activation entry with caller delivery, preset, and receipt guidance', async () => {
   const { team, calls, home, cleanup } = await setup()
   try {
@@ -341,6 +363,35 @@ test('archive pauses active scheduled tasks targeting the removed member subtree
     assert.deepEqual(calls.filter(call => call[0] === 'scheduleEdit'), [
       ['scheduleEdit', { id: 'task-a', action: 'update', patch: { active: false } }, 'child-a'],
       ['scheduleEdit', { id: 'task-b', action: 'update', patch: { active: false } }, 'child-b'],
+    ])
+  } finally {
+    await team.dispose()
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('archive cancels active background jobs owned by the removed member subtree', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'dsh-subagent-studio-'))
+  const calls = []
+  const jobs = {
+    list: () => [
+      { id: 'job-a', owner: 'child-a', status: 'running' },
+      { id: 'job-b', owner: 'child-b', status: 'stopping' },
+      { id: 'job-c', owner: 'child-c', status: 'running' },
+      { id: 'job-root', owner: 'root', status: 'running' },
+      { id: 'job-done', owner: 'child-a', status: 'completed' },
+      { id: 'job-unowned', status: 'running' },
+    ],
+    kill: (id, owner, reason) => { calls.push(['jobKill', id, owner, reason]) },
+  }
+  const team = new SubagentTeam(makeContext(home, calls, { jobs }))
+  try {
+    await team.init()
+    const result = await team.archive({ sessionId: 'root', childId: 'child-a' }, new AbortController().signal)
+    assert.deepEqual(result.warnings, [])
+    assert.deepEqual(calls.filter(call => call[0] === 'jobKill'), [
+      ['jobKill', 'job-a', 'child-a', 'member removed'],
+      ['jobKill', 'job-b', 'child-b', 'member removed'],
     ])
   } finally {
     await team.dispose()

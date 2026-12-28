@@ -220,7 +220,7 @@ export class SubagentTeam {
         name: 'name' in entry && typeof entry.name === 'string' ? entry.name : null,
         label: typeof entry.label === 'string' ? entry.label : '',
         mode: entry.mode,
-        activity: entry.activity,
+        activity: this.ctx.get('agents')?.get(entry.id)?.status === 'running' ? 'running' : 'inactive',
         hasChildren: entry.hasChildren,
         presetId,
       })
@@ -616,10 +616,41 @@ export class SubagentTeam {
             warnings.push(`${id} 未能停止：${messageOf(error)}`)
           }
         }
+        warnings.push(...await this.cancelOwnedJobs(removed))
         warnings.push(...await this.pauseScheduledTasks(removed))
       }
       return { hidden: cleanWarnings([...hidden]), warnings }
     })
+  }
+
+  /**
+   * Cancel active jobs owned by removed members and their descendants.
+   * @param {readonly string[]} sessionIds removed member subtree Session IDs.
+   * @returns {Promise<string[]>} warnings for jobs that could not be stopped.
+   */
+  async cancelOwnedJobs(sessionIds) {
+    const jobs = typeof this.ctx.get === 'function' ? this.ctx.get('jobs') : undefined
+    if (jobs === undefined || sessionIds.length === 0) return []
+    const warnings = []
+    for (const sessionId of sessionIds) {
+      let owned
+      try {
+        owned = jobs.list(sessionId)
+      } catch (error) {
+        warnings.push(`后台任务读取失败：${messageOf(error)}`)
+        continue
+      }
+      for (const job of owned) {
+        if (job?.owner !== sessionId) continue
+        if (job.status !== 'running' && job.status !== 'stopping') continue
+        try {
+          jobs.kill(job.id, sessionId, 'member removed')
+        } catch (error) {
+          warnings.push(`${job.id} 未能停止：${messageOf(error)}`)
+        }
+      }
+    }
+    return warnings
   }
 
   /**

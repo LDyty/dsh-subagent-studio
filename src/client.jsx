@@ -493,7 +493,12 @@ function TeamSection({ sessionId, dismissOverlay, openSession }) {
               <span>根预设：{presetName(presets, state.rootPresetId)}</span>
               {state.capacity === undefined
                 ? null
-                : <span>同时在线：{state.capacity.running} / {state.capacity.limit}</span>}
+                : (
+                  <span>
+                    同时在线：{state.capacity.running}
+                    {state.capacity.limit === Number.MAX_SAFE_INTEGER ? '' : ` / ${state.capacity.limit}`}
+                  </span>
+                )}
               <span>模型创建：已禁用</span>
             </div>
 
